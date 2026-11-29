@@ -11,7 +11,7 @@ Requirements: Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/ErikaMendes89/mendes-shield.git
 cd mendes-shield
-uv sync --dev
+uv sync --locked --dev
 uv run uvicorn mendes_shield.main:app --reload
 ```
 
@@ -26,6 +26,33 @@ docker compose up --build
 ```
 
 The service binds to `127.0.0.1:8000` on the host.
+
+The Docker build reads the committed `uv.lock`. It installs production wheels into
+an isolated environment and builds the project wheel offline using the locked
+`build` group. Only the application environment is copied into the runtime image.
+The Docker context and wheel use explicit file allowlists. When adding an application
+module or resource, add its exact path to `.dockerignore` and the Hatchling wheel
+configuration, then extend the synthetic-file container regression test.
+
+To update either build input, inspect the publisher's image index for the intended
+tag. Check that it includes the Linux architectures you deploy.
+
+```bash
+docker buildx imagetools inspect docker.io/library/python:3.12-slim
+docker buildx imagetools inspect ghcr.io/astral-sh/uv:0.13.7
+```
+
+Record the top-level index digest in the corresponding Dockerfile `FROM` line.
+When changing the uv version, also update the version used by the CI workflow.
+Review the upstream changes and run the container check used in CI.
+
+```bash
+bash scripts/test-container.sh
+```
+
+Run this check with Docker Compose, uv and host port 8000 available. It builds
+without cache, checks the running service and its package inventory, and tests
+rejection of a stale lockfile in a disposable build context.
 
 ## Development checks
 
