@@ -30,6 +30,9 @@ The service binds to `127.0.0.1:8000` on the host.
 The Docker build reads the committed `uv.lock`. It installs production wheels into
 an isolated environment and builds the project wheel offline using the locked
 `build` group. Only the application environment is copied into the runtime image.
+The Docker context and wheel use explicit file allowlists. When adding an application
+module or resource, add its exact path to `.dockerignore` and the Hatchling wheel
+configuration, then extend the synthetic-file container regression test.
 
 To update either build input, inspect the publisher's image index for the intended
 tag. Check that it includes the Linux architectures you deploy.

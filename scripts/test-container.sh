@@ -3,17 +3,63 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-export COMPOSE_FILE="$PWD/compose.yaml"
+context="$work/context"
+export COMPOSE_FILE="$context/compose.yaml"
 export COMPOSE_PROJECT_NAME="mendes-check-${work##*.}"
 COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME,,}
 trap 'docker compose down --rmi local; rm -rf -- "$work"' EXIT
 
+# Build and test one disposable context containing diverse synthetic files.
+mkdir -p "$context/src/mendes_shield/nested" "$work/wheels" "$work/admitted"
+tar --exclude='./.git' --exclude='./.venv' -cf - . | tar -xf - -C "$context"
+for name in .private-a7f1 .settings-b7f2 config-c8f3.yaml notes-d9f4.txt payload-e0f5.bin nested/.hidden-f6a7 nested/local-g8b8.py; do
+    printf 'MS003-SYNTHETIC-9c2e71f4\n' > "$context/src/mendes_shield/$name"
+done
+printf 'MS003-SYNTHETIC-9c2e71f4\n' > "$context/src/extra-h9c9.txt"
 docker compose config -q
+cat > "$work/context-probe.Dockerfile" <<'EOF'
+FROM scratch
+COPY . /
+EOF
+docker buildx build --no-cache -f "$work/context-probe.Dockerfile" --output "type=local,dest=$work/admitted" "$context"
+if rg -a -l 'MS003-SYNTHETIC-9c2e71f4' "$work/admitted"; then
+    echo "Synthetic marker entered the Docker context" >&2
+    exit 1
+fi
+# The normal build output remains the production runtime. Export its wheel separately.
+docker build --no-cache --target build --output "type=local,dest=$work/wheels" "$context"
+python3 - "$work/wheels" <<'PYWHEEL'
+import sys, zipfile
+from pathlib import Path
+wheels=list(Path(sys.argv[1]).rglob('mendes_shield-*.whl'))
+assert len(wheels)==1, wheels
+with zipfile.ZipFile(wheels[0]) as wheel:
+    files=set(wheel.namelist())
+    contents={name:wheel.read(name) for name in files}
+assert {'mendes_shield/main.py','mendes_shield/__init__.py'} <= files
+assert not any(b'MS003-SYNTHETIC-9c2e71f4' in content for content in contents.values())
+assert not any(any(token in name for token in ('.private-', '.settings-', 'config-', 'notes-', 'payload-', '.hidden-', 'local-', 'extra-')) for name in files)
+assert files == {'mendes_shield/main.py','mendes_shield/__init__.py'} | {p for p in files if p.startswith('mendes_shield-') and '.dist-info/' in p}
+PYWHEEL
 docker compose build --no-cache
-docker compose up --no-build --wait --wait-timeout 60
+docker compose up --build --wait --wait-timeout 60
 uv export --locked --no-default-groups --no-emit-project --format pylock.toml \
     --output-file "$work/pylock.toml" --quiet
 uv run --locked python -I scripts/check-container.py "$work/pylock.toml"
+docker save "${COMPOSE_PROJECT_NAME}-api:latest" > "$work/final-image.tar"
+python3 - "$work/final-image.tar" <<'PYLAYERS'
+import io, json, sys, tarfile
+image=tarfile.open(sys.argv[1])
+manifest=json.load(image.extractfile('manifest.json'))
+marker=b'MS003-SYNTHETIC-9c2e71f4'
+for layer_name in manifest[0]['Layers']:
+    layer=tarfile.open(fileobj=io.BytesIO(image.extractfile(layer_name).read()))
+    for member in layer:
+        if member.isfile():
+            assert marker not in layer.extractfile(member).read(), member.name
+        assert 'MS003-SYNTHETIC' not in member.name, member.name
+PYLAYERS
+docker compose exec -T api python -I -c 'from importlib.metadata import distribution; files=set(map(str, distribution("mendes-shield").files)); assert "mendes_shield/main.py" in files; assert not any("synthetic" in p or "unapproved" in p for p in files)'
 
 # Exercise the actual Dockerfile with a stale manifest in a disposable context.
 mkdir "$work/stale"

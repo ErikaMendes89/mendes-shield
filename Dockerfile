@@ -12,6 +12,9 @@ COPY src/ ./src/
 RUN uv build --wheel --offline --no-build-isolation --python .venv/bin/python \
     && uv pip install --python /opt/venv/bin/python --offline --no-deps dist/*.whl
 
+FROM scratch AS wheel-artifact
+COPY --from=build /app/dist/*.whl /
+
 FROM python AS runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:${PATH}"

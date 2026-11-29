@@ -4,5 +4,8 @@
 !pyproject.toml
 !uv.lock
 !src/
+src/*
 !src/mendes_shield/
-!src/mendes_shield/**/*.py
+src/mendes_shield/*
+!src/mendes_shield/__init__.py
+!src/mendes_shield/main.py
