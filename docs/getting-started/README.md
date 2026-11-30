@@ -63,3 +63,25 @@ uv run mypy src
 ```
 
 These checks validate the foundation code; they do not measure security effectiveness or ML performance. See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the current contribution status and privacy requirements.
+
+### Security scan
+
+From the repository root, use Python 3.12 and the locked development environment:
+
+```bash
+uv sync --locked --dev
+uv run --locked python scripts/check-bandit.py
+```
+
+CI runs the same command on pushes and pull requests. The gate checks every Python
+file under `src/`. Exit 0 means every file was scanned successfully. Exit 1 means
+at least one finding reached both thresholds (medium severity and medium confidence).
+Exit 2 means the scan failed, its report was inconsistent, or coverage was empty
+or incomplete. CI logs only the outcome and counts.
+
+For local investigation, run
+`uv run --locked bandit -c pyproject.toml -r src --severity-level medium --confidence-level medium`
+to see the rule, file and line. Keep that detailed output local. Fix the cause and rerun
+the gate. A reviewed false positive may use a line-specific `# nosec Bxxx` for the
+specific rule, with its technical justification alongside the code. Record the reviewer,
+supporting evidence and conditions for revisiting the exception privately.
