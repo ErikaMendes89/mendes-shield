@@ -4,7 +4,7 @@ Thank you for your interest in Mendes Shield.
 
 ## Current contribution status
 
-Code contributions are paused while the project owner reviews the license and contributor terms. The repository has no license yet. Please do not submit code for incorporation until this status changes.
+Mendes Shield is licensed exclusively under the GNU Affero General Public License v3.0 (AGPL-3.0-only); see [LICENSE](LICENSE). Acceptance of external code contributions is temporarily paused while the contribution process is reviewed. This pause does not restrict rights granted by the license. Architecture discussions and documentation suggestions are welcome through [GitHub Issues](https://github.com/ErikaMendes89/mendes-shield/issues). Please do not submit code for incorporation until this status changes.
 
 Design questions, threat-model feedback, and documentation suggestions are welcome through [GitHub Issues](https://github.com/ErikaMendes89/mendes-shield/issues). For significant architecture proposals, describe the problem, alternatives, privacy and security implications, and measurable acceptance criteria. Record accepted decisions as [ADRs](docs/adr/README.md) before integration work begins.
 

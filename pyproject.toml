@@ -8,7 +8,8 @@ version = "0.0.1"
 description = "Foundational API for an experimental adaptive web security engine"
 readme = "README.md"
 requires-python = ">=3.12"
-# A license will be declared only after maintainer approval.
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 
 [dependency-groups]
