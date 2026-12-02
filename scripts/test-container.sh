@@ -72,7 +72,7 @@ for layer_name in manifest[0]['Layers']:
         if member.isfile():
             assert marker not in layer.extractfile(member).read(), member.name
 PYLAYERS
-docker compose exec -T api python -I -c 'from importlib.metadata import distribution; d=distribution("mendes-shield"); files=set(map(str, d.files)); expected={"mendes_shield/main.py","mendes_shield/__init__.py"}; assert {p for p in files if p.startswith("mendes_shield/")} == expected; assert "mendes_shield-0.0.1.dist-info/licenses/LICENSE" in files; assert d.metadata["License-Expression"] == "AGPL-3.0-only"'
+docker compose exec -T api python -I -c 'from importlib.metadata import distribution; d=distribution("mendes-shield"); files=set(map(str, d.files)); base="mendes_shield-0.0.1.dist-info/"; expected={"mendes_shield/main.py","mendes_shield/__init__.py",base+"METADATA",base+"RECORD",base+"WHEEL",base+"licenses/LICENSE",base+"INSTALLER",base+"REQUESTED",base+"direct_url.json",base+"uv_cache.json"}; assert files == expected, sorted(files ^ expected); assert d.metadata["License-Expression"] == "AGPL-3.0-only"'
 
 # Exercise the actual Dockerfile with a stale manifest in a disposable context.
 mkdir "$work/stale"
