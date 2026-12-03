@@ -1,242 +1,180 @@
-from __future__ import annotations
-
 import base64
 import csv
 import hashlib
 import io
+import stat
+import subprocess
+import sys
 import tomllib
 import zipfile
-from collections.abc import Iterable, Mapping
-from email.parser import Parser
 from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).parents[1]
-LICENSE_PATH = ROOT / "LICENSE"
-LICENSE_SHA256 = hashlib.sha256(LICENSE_PATH.read_bytes()).hexdigest()
-EXPECTED_EXPRESSION = "AGPL-3.0-only"
-DIST_INFO = "mendes_shield-0.0.1.dist-info"
-LICENSE_IN_WHEEL = f"{DIST_INFO}/licenses/LICENSE"
-APP_FILES = {"mendes_shield/__init__.py", "mendes_shield/main.py"}
-WHEEL_FILES = APP_FILES | {
-    f"{DIST_INFO}/METADATA",
-    f"{DIST_INFO}/RECORD",
-    f"{DIST_INFO}/WHEEL",
-    LICENSE_IN_WHEEL,
-}
-
-# uv pip install adds these four installer records to the wheel-owned files:
-# INSTALLER identifies the installer, REQUESTED marks an explicit install,
-# direct_url.json records the local wheel origin (PEP 610), and uv_cache.json
-# is uv's installation cache metadata. The complete set was inspected from a
-# clean temporary environment using the project's locked uv version.
-INSTALLER_FILES = {
-    f"{DIST_INFO}/INSTALLER",
-    f"{DIST_INFO}/REQUESTED",
-    f"{DIST_INFO}/direct_url.json",
-    f"{DIST_INFO}/uv_cache.json",
-}
-INSTALLED_FILES = WHEEL_FILES | INSTALLER_FILES
+ROOT = Path(__file__).resolve().parents[1]
+INFO = "mendes_shield-0.0.1.dist-info/"
+RECORD = INFO + "RECORD"
+WHEEL = INFO + "WHEEL"
+LICENSE = INFO + "licenses/LICENSE"
+METADATA = INFO + "METADATA"
 
 
-def check_wheel(path: Path) -> None:
-    with zipfile.ZipFile(path) as wheel:
-        members = [info.filename for info in wheel.infolist()]
-        assert len(members) == len(set(members)), "duplicate wheel entries"
-        files = set(members)
-        assert WHEEL_FILES <= files, (
-            f"missing required wheel entries: {sorted(WHEEL_FILES - files)}"
-        )
-        assert files == WHEEL_FILES, f"unexpected wheel entries: {sorted(files - WHEEL_FILES)}"
-
-        metadata = Parser().parsestr(wheel.read(f"{DIST_INFO}/METADATA").decode())
-        assert metadata["License-Expression"] == EXPECTED_EXPRESSION, "wrong license expression"
-        assert metadata.get_all("License-File") == ["LICENSE"], "wrong License-File metadata"
-        license_text = wheel.read(LICENSE_IN_WHEEL)
-        assert hashlib.sha256(license_text).hexdigest() == LICENSE_SHA256, "license digest mismatch"
-        check_record(wheel)
-
-
-def check_record(wheel: zipfile.ZipFile) -> None:
-    rows = list(csv.reader(io.StringIO(wheel.read(f"{DIST_INFO}/RECORD").decode())))
-    recorded = {row[0]: row[1:] for row in rows}
-    assert len(rows) == len(recorded), "duplicate RECORD paths"
-    assert set(recorded) == WHEEL_FILES, "RECORD paths do not match the wheel inventory"
-    for name in WHEEL_FILES - {f"{DIST_INFO}/RECORD"}:
-        content = wheel.read(name)
-        expected_hash = "sha256=" + base64.urlsafe_b64encode(
-            hashlib.sha256(content).digest()
-        ).decode().rstrip("=")
-        assert recorded[name] == [expected_hash, str(len(content))], f"invalid RECORD entry: {name}"
-    assert recorded[f"{DIST_INFO}/RECORD"] == ["", ""], "RECORD must not hash itself"
-
-
-def check_installed_inventory(paths: Iterable[str]) -> None:
-    members = list(paths)
-    assert len(members) == len(set(members)), "duplicate installed package paths"
-    actual = set(members)
-    assert INSTALLED_FILES <= actual, (
-        f"missing required installed files: {sorted(INSTALLED_FILES - actual)}"
-    )
-    assert actual == INSTALLED_FILES, (
-        f"unexpected installed package files: {sorted(actual - INSTALLED_FILES)}"
-    )
-
-
-def make_wheel(
-    path: Path,
-    *,
-    expression: str = EXPECTED_EXPRESSION,
-    license_file: str = "LICENSE",
-    omit_files: set[str] | None = None,
-    extra_files: Mapping[str, bytes] | None = None,
-) -> None:
-    metadata = (
-        "Metadata-Version: 2.4\nName: mendes-shield\nVersion: 0.0.1\n"
-        f"License-Expression: {expression}\nLicense-File: {license_file}\n"
-    ).encode()
-    files = {
-        f"{DIST_INFO}/METADATA": metadata,
-        f"{DIST_INFO}/WHEEL": (
-            b"Wheel-Version: 1.0\nGenerator: hatchling\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-        ),
-        LICENSE_IN_WHEEL: LICENSE_PATH.read_bytes(),
+def package_files() -> dict[str, bytes]:
+    return {
         "mendes_shield/__init__.py": b"",
         "mendes_shield/main.py": b"",
+        WHEEL: b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        LICENSE: (ROOT / "LICENSE").read_bytes(),
+        METADATA: (
+            b"Metadata-Version: 2.4\nName: mendes-shield\nVersion: 0.0.1\n"
+            b"License-Expression: AGPL-3.0-only\nLicense-File: LICENSE\n"
+        ),
     }
-    files.update(extra_files or {})
-    omitted = omit_files or set()
-    files = {name: data for name, data in files.items() if name not in omitted}
-    files[f"{DIST_INFO}/RECORD"] = make_record(files)
-    with zipfile.ZipFile(path, "w") as wheel:
-        for name, content in files.items():
-            wheel.writestr(name, content)
 
 
-def make_record(files: Mapping[str, bytes]) -> bytes:
-    rows = []
-    for name, content in sorted(files.items()):
-        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
-        rows.append([name, f"sha256={digest}", str(len(content))])
-    rows.append([f"{DIST_INFO}/RECORD", "", ""])
-    output = io.StringIO(newline="")
-    csv.writer(output, lineterminator="\n").writerows(rows)
-    return output.getvalue().encode()
+def make_record(files: dict[str, bytes], duplicate: bool) -> bytes:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    for name, data in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        writer.writerow((name, f"sha256={digest}", str(len(data))))
+    writer.writerow((RECORD, "", ""))
+    if duplicate:
+        writer.writerow((RECORD, "", ""))
+    return stream.getvalue().encode()
 
 
-def materialize_installed_package(root: Path, extra: str | None = None) -> list[str]:
-    for name in INSTALLED_FILES:
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"synthetic installer/package file")
-    if extra is not None:
-        extra_path = root / extra
-        extra_path.parent.mkdir(parents=True, exist_ok=True)
-        extra_path.write_bytes(b"synthetic private marker")
-    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file())
+def verify(mode: str, path: Path, error: str | None) -> None:
+    result = subprocess.run(
+        [sys.executable, "-I", "scripts/check-package.py", mode, str(path)],
+        cwd=ROOT,
+        input=(ROOT / "pyproject.toml").read_text(),
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == (1 if error else 0), result.stderr
+    assert result.stderr.strip() == (error or "")
 
 
 def test_project_declares_approved_spdx_and_license_file() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-    assert project["license"] == EXPECTED_EXPRESSION
+    assert project["license"] == "AGPL-3.0-only"
     assert project["license-files"] == ["LICENSE"]
 
 
-def test_wheel_inventory_metadata_and_license_are_valid(tmp_path: Path) -> None:
-    wheel = tmp_path / "valid.whl"
-    make_wheel(wheel)
-    check_wheel(wheel)
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("W01", None),
+        ("W02", "unexpected wheel entries"),
+        ("W03", "unexpected wheel entries"),
+        ("W04", "unexpected wheel entries"),
+        ("W05", "unexpected wheel entries"),
+        ("W06", "duplicate wheel entries"),
+        ("W07", "missing required wheel entries"),
+        ("W08", "missing required wheel entries"),
+        ("W09", "wrong license expression"),
+        ("W10", "wrong License-File metadata"),
+        ("W11", "license digest mismatch"),
+        ("W12", "duplicate RECORD paths"),
+    ],
+    ids=lambda value: value if isinstance(value, str) and value.startswith("W") else "",
+)
+def test_wheel(tmp_path: Path, case: str, error: str | None) -> None:
+    files = package_files()
+    extras = {
+        "W02": ("build-notes.txt", b"synthetic private marker"),
+        "W03": ("empty", b""),
+        "W04": (".hidden", b"hidden"),
+        "W05": ("other/note", b"nested"),
+    }
+    if case in extras:
+        name, data = extras[case]
+        files[INFO + name] = data
+    elif case in {"W07", "W08"}:
+        del files[WHEEL if case == "W07" else LICENSE]
+    elif case == "W09":
+        files[METADATA] = files[METADATA].replace(b"AGPL-3.0-only", b"MIT")
+    elif case == "W10":
+        files[METADATA] = files[METADATA].replace(b": LICENSE", b": COPYING")
+    elif case == "W11":
+        files[LICENSE] += b" altered"
+    files[RECORD] = make_record(files, duplicate=case == "W12")
+    wheel = tmp_path / "sample.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+        if case == "W06":
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                archive.writestr(WHEEL, files[WHEEL])
+    verify("wheel", wheel, error)
 
 
 @pytest.mark.parametrize(
-    ("extra_path", "content"),
+    ("case", "error"),
     [
-        (f"{DIST_INFO}/build-notes.txt", b"synthetic private marker"),
-        (f"{DIST_INFO}/empty-marker", b""),
-        (f"{DIST_INFO}/.hidden", b"hidden synthetic file"),
-        (f"{DIST_INFO}/unexpected/private.txt", b"synthetic private marker"),
+        ("I01", None),
+        ("I02", "unexpected installed files"),
+        ("I03", "unexpected installed files"),
+        ("I04", "unexpected installed files"),
+        ("I05", "unexpected installed files"),
+        ("I06", "duplicate RECORD paths"),
+        ("I07", "missing required installed files"),
+        ("I08", "unexpected installed files"),
     ],
+    ids=lambda value: value if isinstance(value, str) and value.startswith("I") else "",
 )
-def test_wheel_rejects_any_unlisted_dist_info_file(
-    tmp_path: Path, extra_path: str, content: bytes
-) -> None:
-    wheel = tmp_path / "extra.whl"
-    # make_wheel regenerates RECORD after adding the extra entry, so rejection
-    # must come from the explicit inventory assertion, not incidental RECORD damage.
-    make_wheel(wheel, extra_files={extra_path: content})
-    with pytest.raises(AssertionError, match="unexpected wheel entries"):
-        check_wheel(wheel)
+def test_installed(tmp_path: Path, case: str, error: str | None) -> None:
+    files = package_files()
+    files.update(
+        {
+            INFO + "INSTALLER": b"uv",
+            INFO + "REQUESTED": b"",
+            INFO + "direct_url.json": b'{"url":"file:///app/dist/sample.whl","archive_info":{}}',
+            INFO + "uv_cache.json": b'{"env":{},"directories":{}}',
+        }
+    )
+    if case == "I02":
+        files[INFO + "extra.txt"] = b"synthetic marker"
+    files[RECORD] = make_record(files, duplicate=case == "I06")
+    if case == "I03":
+        files[INFO + "disk-only"] = b"synthetic marker"
+    elif case == "I04":
+        files[INFO + "empty"] = b""
+    elif case == "I05":
+        files[INFO + ".hidden"] = b"hidden"
+    elif case == "I07":
+        del files[WHEEL]
+    elif case == "I08":
+        files["mendes_shield/nested/file"] = b"nested"
+    for name, data in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    verify("installed", tmp_path, error)
 
 
-def test_wheel_rejects_missing_required_inventory_entry(tmp_path: Path) -> None:
-    wheel = tmp_path / "missing.whl"
-    make_wheel(wheel, omit_files={LICENSE_IN_WHEEL})
-    with pytest.raises(AssertionError, match="missing required wheel entries"):
-        check_wheel(wheel)
+@pytest.mark.parametrize("name", ["/absolute", INFO + "../note", INFO + "./WHEEL", INFO + "/WHEEL"])
+def test_noncanonical_zip_name(tmp_path: Path, name: str) -> None:
+    wheel = tmp_path / "path.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(name, b"")
+    verify("wheel", wheel, "noncanonical wheel path")
 
 
-def test_wheel_rejects_duplicate_archive_entries(tmp_path: Path) -> None:
-    wheel = tmp_path / "duplicate.whl"
-    duplicate_path = f"{DIST_INFO}/duplicate.txt"
-    make_wheel(wheel, extra_files={duplicate_path: b""})
-    with zipfile.ZipFile(wheel, "a") as archive:
-        # RECORD lists the unique path once and remains consistent by path;
-        # the duplicate ZIP member itself is what must trigger rejection.
-        with pytest.warns(UserWarning, match="Duplicate name"):
-            archive.writestr(duplicate_path, b"")
-    with pytest.raises(AssertionError, match="duplicate wheel entries"):
-        check_wheel(wheel)
+def test_wheel_symlink(tmp_path: Path) -> None:
+    wheel = tmp_path / "link.whl"
+    member = zipfile.ZipInfo(WHEEL)
+    member.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(member, b"target")
+    verify("wheel", wheel, "unexpected wheel entry type")
 
 
-def test_wheel_rejects_incorrect_spdx_expression(tmp_path: Path) -> None:
-    wheel = tmp_path / "wrong-spdx.whl"
-    make_wheel(wheel, expression="AGPL-3.0-or-later")
-    with pytest.raises(AssertionError, match="wrong license expression"):
-        check_wheel(wheel)
-
-
-def test_wheel_rejects_incorrect_license_file_metadata(tmp_path: Path) -> None:
-    wheel = tmp_path / "wrong-license-file.whl"
-    make_wheel(wheel, license_file="COPYING")
-    with pytest.raises(AssertionError, match="wrong License-File metadata"):
-        check_wheel(wheel)
-
-
-def test_wheel_rejects_modified_license_text(tmp_path: Path) -> None:
-    wheel = tmp_path / "modified-license.whl"
-    make_wheel(wheel, extra_files={LICENSE_IN_WHEEL: LICENSE_PATH.read_bytes() + b" altered"})
-    with pytest.raises(AssertionError, match="license digest mismatch"):
-        check_wheel(wheel)
-
-
-def test_installed_package_accepts_only_documented_installer_inventory(tmp_path: Path) -> None:
-    check_installed_inventory(materialize_installed_package(tmp_path))
-
-
-@pytest.mark.parametrize(
-    "extra_path",
-    [
-        f"{DIST_INFO}/build-notes.txt",
-        f"{DIST_INFO}/empty-marker",
-        f"{DIST_INFO}/.hidden/private.txt",
-    ],
-)
-def test_installed_package_rejects_unexpected_files(tmp_path: Path, extra_path: str) -> None:
-    paths = materialize_installed_package(tmp_path, extra=extra_path)
-    with pytest.raises(AssertionError, match="unexpected installed package files"):
-        check_installed_inventory(paths)
-
-
-def test_installed_package_rejects_missing_required_file(tmp_path: Path) -> None:
-    paths = materialize_installed_package(tmp_path)
-    paths.remove(f"{DIST_INFO}/WHEEL")
-    with pytest.raises(AssertionError, match="missing required installed files"):
-        check_installed_inventory(paths)
-
-
-def test_installed_package_rejects_duplicate_paths(tmp_path: Path) -> None:
-    paths = materialize_installed_package(tmp_path)
-    paths.append(f"{DIST_INFO}/WHEEL")
-    with pytest.raises(AssertionError, match="duplicate installed package paths"):
-        check_installed_inventory(paths)
+def test_installed_symlink(tmp_path: Path) -> None:
+    app = tmp_path / "mendes_shield"
+    app.mkdir()
+    (app / "main.py").symlink_to(tmp_path / "absent")
+    verify("installed", tmp_path, "unexpected installed symlink")
