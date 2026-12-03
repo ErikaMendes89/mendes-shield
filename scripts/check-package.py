@@ -29,11 +29,12 @@ def check_names(actual: set[str], expected: set[str], label: str) -> None:
 def wheel_contents(path: Path, expected: set[str]) -> dict[str, bytes]:
     with zipfile.ZipFile(path) as wheel:
         members = wheel.infolist()
-        names = [member.orig_filename for member in members]
-        if len(names) != len(set(names)):
-            raise ValueError("duplicate wheel entries")
+        names: set[str] = set()
         for member in members:
             name = member.orig_filename
+            if name in names:
+                raise ValueError("duplicate wheel entries")
+            names.add(name)
             if (
                 name != member.filename
                 or "\\" in name
@@ -44,7 +45,7 @@ def wheel_contents(path: Path, expected: set[str]) -> dict[str, bytes]:
             file_type = stat.S_IFMT(member.external_attr >> 16)
             if file_type not in {0, stat.S_IFREG} or member.external_attr & 0x18:
                 raise ValueError("unexpected wheel entry type")
-        check_names(set(names), expected, "wheel entries")
+        check_names(names, expected, "wheel entries")
         return {member.filename: wheel.read(member) for member in members}
 
 
