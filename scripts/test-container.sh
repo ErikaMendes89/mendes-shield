@@ -57,7 +57,7 @@ for layer_name in manifest[0]['Layers']:
             assert marker not in layer.extractfile(member).read(), member.name
 PYLAYERS
 # Stream trusted code and manifest into the running, read-only service.
-docker compose exec -T api python -I -c "$(cat scripts/check-package.py)" installed < pyproject.toml
+bash scripts/run-package-check.sh scripts/check-package.py installed -- docker compose exec -T api python -I -- < pyproject.toml
 
 # Exercise the actual Dockerfile with a stale manifest in a disposable context.
 mkdir "$work/stale"
