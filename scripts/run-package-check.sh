@@ -24,7 +24,20 @@ if [[ ! -s "$validator" ]]; then
     exit 1
 fi
 
-if ! "${executor[@]}" -c "$(<"$validator")" "$mode" "${validator_args[@]}"; then
+if ! grep -q '[^[:space:]]' "$validator"; then
+    echo "Validator source has no executable content: $source_file" >&2
+    exit 1
+fi
+
+completion_token=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+validator_args+=(--completion-token "$completion_token")
+
+if ! result=$("${executor[@]}" -c "$(<"$validator")" "$mode" "${validator_args[@]}"); then
     echo "Package validation command failed" >&2
+    exit 1
+fi
+if [[ "$result" != "MENDES_SHIELD_VALIDATION_COMPLETE:$completion_token" ]]; then
+    printf '%s\n' "$result" >&2
+    echo "Package validation completion proof missing or invalid" >&2
     exit 1
 fi

@@ -117,6 +117,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("wheel", "installed"))
     parser.add_argument("path", nargs="?", type=Path)
+    parser.add_argument("--completion-token")
     args = parser.parse_args()
     project = tomllib.load(sys.stdin.buffer)["project"]
     name, version = project["name"], project["version"]
@@ -148,6 +149,8 @@ def main() -> None:
     if any(MARKER in data for data in contents.values()):
         raise ValueError("synthetic private marker")
     check_record(contents, f"{info}/RECORD")
+    if args.completion_token:
+        print(f"MENDES_SHIELD_VALIDATION_COMPLETE:{args.completion_token}")
 
 
 if __name__ == "__main__":

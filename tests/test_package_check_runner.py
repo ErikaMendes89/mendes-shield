@@ -88,3 +88,50 @@ def test_runner_rejects_partial_read_error(tmp_path: Path) -> None:
     )
     assert result.returncode != 0
     assert "Failed to read validator source" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("payload", "diagnostic"),
+    [
+        (b"\n", "no executable content"),
+        (b"   ", "no executable content"),
+        (b"\t", "no executable content"),
+        (b"# comment only\n", "completion proof missing"),
+    ],
+)
+def test_runner_rejects_non_executable_source(
+    tmp_path: Path, payload: bytes, diagnostic: str
+) -> None:
+    source = tmp_path / "validator.py"
+    source.write_bytes(payload)
+    result = run_validator(tmp_path, source)
+    assert result.returncode != 0
+    assert diagnostic in result.stderr
+
+
+@pytest.mark.parametrize("payload", [b"pass\n", b"raise SystemExit(0)\n"])
+def test_runner_requires_current_completion_proof(tmp_path: Path, payload: bytes) -> None:
+    source = tmp_path / "validator.py"
+    source.write_bytes(payload)
+    result = run_validator(tmp_path, source)
+    assert result.returncode != 0
+    assert "completion proof missing" in result.stderr
+
+
+def test_runner_rejects_incompatible_completion_proof(tmp_path: Path) -> None:
+    source = tmp_path / "validator.py"
+    source.write_text("import sys; print('MENDES_SHIELD_VALIDATION_COMPLETE:stale-token')\n")
+    result = run_validator(tmp_path, source)
+    assert result.returncode != 0
+    assert "completion proof missing or invalid" in result.stderr
+
+
+def test_runner_rejects_valid_proof_with_nonzero_exit(tmp_path: Path) -> None:
+    source = tmp_path / "validator.py"
+    source.write_text(
+        "import sys; print('MENDES_SHIELD_VALIDATION_COMPLETE:' + sys.argv[-1]); "
+        "raise SystemExit(7)\n"
+    )
+    result = run_validator(tmp_path, source)
+    assert result.returncode != 0
+    assert "Package validation command failed" in result.stderr
