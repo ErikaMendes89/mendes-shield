@@ -28,25 +28,15 @@ import sys
 from pathlib import Path
 admitted=Path(sys.argv[1])
 actual={str(path.relative_to(admitted)) for path in admitted.rglob("*") if path.is_file()}
-expected={"Dockerfile","README.md","pyproject.toml","uv.lock","src/mendes_shield/__init__.py","src/mendes_shield/main.py"}
+expected={"Dockerfile","README.md","LICENSE","pyproject.toml","uv.lock","src/mendes_shield/__init__.py","src/mendes_shield/main.py"}
 assert actual == expected, sorted(actual ^ expected)
 PYCONTEXT
 # The normal build output remains the production runtime. Export its wheel separately.
 docker build --no-cache --target build --output "type=local,dest=$work/wheels" "$context"
-python3 - "$work/wheels" <<'PYWHEEL'
-import sys, zipfile
-from pathlib import Path
-wheels=list(Path(sys.argv[1]).rglob('mendes_shield-*.whl'))
-assert len(wheels)==1, wheels
-with zipfile.ZipFile(wheels[0]) as wheel:
-    files=set(wheel.namelist())
-    contents={name:wheel.read(name) for name in files}
-assert {'mendes_shield/main.py','mendes_shield/__init__.py'} <= files
-assert not any(b'MS003-SYNTHETIC-9c2e71f4' in content for content in contents.values())
-marker_names={'.private-a7f1','.settings-b7f2','config-c8f3.yaml','notes-d9f4.txt','payload-e0f5.bin','.hidden-f6a7','local-g8b8.py','empty-marker-z1.tmp','extra-h9c9.txt'}
-assert not any(marker_names.intersection(set(name.split('/'))) for name in files)
-assert files == {'mendes_shield/main.py','mendes_shield/__init__.py'} | {p for p in files if p.startswith('mendes_shield-') and '.dist-info/' in p}
-PYWHEEL
+shopt -s nullglob globstar dotglob
+wheels=("$work/wheels"/**/mendes_shield-*.whl)
+[[ ${#wheels[@]} -eq 1 ]]
+python3 -I scripts/check-package.py wheel "${wheels[0]}" < pyproject.toml
 docker compose build --no-cache
 docker compose up --build --wait --wait-timeout 60
 uv export --locked --no-default-groups --no-emit-project --format pylock.toml \
@@ -58,7 +48,7 @@ import io, json, sys, tarfile
 image=tarfile.open(sys.argv[1])
 manifest=json.load(image.extractfile('manifest.json'))
 marker=b'MS003-SYNTHETIC-9c2e71f4'
-marker_names={'.private-a7f1','.settings-b7f2','config-c8f3.yaml','notes-d9f4.txt','payload-e0f5.bin','.hidden-f6a7','local-g8b8.py','empty-marker-z1.tmp','extra-h9c9.txt'}
+marker_names={'.private-a7f1','.settings-b7f2','config-c8f3.yaml','notes-d9f4.txt','payload-e0f5.bin','.hidden-f6a7','local-g8b8.py','empty-marker-z1.tmp','extra-h9c9.txt','TASKS.md','PROJECT_STATE.md','docus','.env','check-package.py'}
 for layer_name in manifest[0]['Layers']:
     layer=tarfile.open(fileobj=io.BytesIO(image.extractfile(layer_name).read()))
     for member in layer:
@@ -66,11 +56,12 @@ for layer_name in manifest[0]['Layers']:
         if member.isfile():
             assert marker not in layer.extractfile(member).read(), member.name
 PYLAYERS
-docker compose exec -T api python -I -c 'from importlib.metadata import distribution; files=set(map(str, distribution("mendes-shield").files)); expected={"mendes_shield/main.py","mendes_shield/__init__.py"}; assert {p for p in files if p.startswith("mendes_shield/")} == expected'
+# Stream trusted code and manifest into the running, read-only service.
+bash scripts/run-package-check.sh scripts/check-package.py installed -- docker compose exec -T api python -I -- < pyproject.toml
 
 # Exercise the actual Dockerfile with a stale manifest in a disposable context.
 mkdir "$work/stale"
-cp -R Dockerfile .dockerignore README.md pyproject.toml uv.lock src "$work/stale/"
+cp -R Dockerfile .dockerignore README.md LICENSE pyproject.toml uv.lock src "$work/stale/"
 uv add --project "$work/stale" --group stale-lock-probe --frozen --offline packaging
 cmp uv.lock "$work/stale/uv.lock"
 if docker build --no-cache --progress=plain "$work/stale" > "$work/build.log" 2>&1; then

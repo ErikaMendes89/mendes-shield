@@ -21,10 +21,10 @@
   <img src="https://img.shields.io/github/languages/top/ErikaMendes89/mendes-shield?style=flat-square" alt="Linguagem principal no GitHub">
   <img src="https://img.shields.io/badge/python-3.12%2B-2563EB?style=flat-square" alt="Python 3.12 ou mais recente">
   <img src="https://img.shields.io/badge/status-foundation-1E293B?style=flat-square" alt="Etapa de fundação">
-  <img src="https://img.shields.io/badge/licen%C3%A7a-pendente-06B6D4?style=flat-square" alt="Licença pendente">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-AGPL--3.0--only-06B6D4?style=flat-square" alt="Licença: AGPL-3.0-only"></a>
 </p>
 
-O Mendes Shield é um projeto inicial de pesquisa e engenharia em cibersegurança que investiga detecção comportamental explicável de anomalias em aplicações HTTP e APIs. A proposta é complementar WAFs existentes com telemetria que preserve a privacidade e sinais revisados por pessoas. O código está publicamente visível, mas a licença ainda não foi aprovada; a publicação não concede direitos gerais de reutilização.
+O Mendes Shield é um projeto inicial de pesquisa e engenharia em cibersegurança que investiga detecção comportamental explicável de anomalias em aplicações HTTP e APIs. A proposta é complementar WAFs existentes com telemetria que preserve a privacidade e sinais revisados por pessoas. O projeto é licenciado exclusivamente sob a GNU Affero General Public License v3.0 (AGPL-3.0-only); consulte o arquivo [LICENSE](LICENSE).
 
 > [!IMPORTANT]
 > **Somente fundação.** O repositório oferece uma API FastAPI mínima com endpoints de saúde e prontidão. Ainda não implementa detecção de anomalias, ingestão de telemetria, integração com WAF ou mitigação de DDoS. Não utilize como controle de segurança em produção.
@@ -93,7 +93,7 @@ Consulte o guia de [primeiros passos](docs/getting-started/README.md) para detal
 
 ## Contribuição e governança
 
-Contribuições de código estão pausadas até a aprovação da licença e dos termos para contribuidores. Discussões de design, comentários sobre o modelo de ameaças e sugestões de documentação são bem-vindos nas GitHub Issues. Leia [CONTRIBUTING.md](CONTRIBUTING.md), a [governança](GOVERNANCE.md) e o [Código de Conduta](CODE_OF_CONDUCT.md) antes de participar.
+O aceite de contribuições externas de código está temporariamente pausado durante a revisão do processo de contribuição. Essa pausa não restringe os direitos concedidos pela licença AGPL-3.0-only. Discussões de arquitetura, comentários sobre o modelo de ameaças e sugestões de documentação são bem-vindos nas GitHub Issues. Leia [CONTRIBUTING.md](CONTRIBUTING.md), a [governança](GOVERNANCE.md) e o [Código de Conduta](CODE_OF_CONDUCT.md) antes de participar.
 
 ## Segurança
 
@@ -101,7 +101,7 @@ Não há versão de produção suportada nem SLA de resposta a incidentes. Não 
 
 ## Licença
 
-**Pendente de aprovação da proprietária.** A AGPL-3.0 está em avaliação. Nenhum arquivo de licença foi publicado; a visibilidade do código não concede permissão geral para reutilizá-lo, modificá-lo ou redistribuí-lo.
+Este projeto é licenciado exclusivamente sob a **GNU Affero General Public License v3.0 (AGPL-3.0-only)**. O texto integral está em [LICENSE](LICENSE).
 
 ---
 

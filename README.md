@@ -20,10 +20,10 @@
   <img src="https://img.shields.io/github/languages/top/ErikaMendes89/mendes-shield?style=flat-square" alt="Top language on GitHub">
   <img src="https://img.shields.io/badge/python-3.12%2B-2563EB?style=flat-square" alt="Python 3.12 or newer">
   <img src="https://img.shields.io/badge/status-foundation-1E293B?style=flat-square" alt="Foundation stage">
-  <img src="https://img.shields.io/badge/license-pending-06B6D4?style=flat-square" alt="License pending">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-06B6D4?style=flat-square" alt="License: AGPL-3.0-only"></a>
 </p>
 
-Mendes Shield is an early-stage cybersecurity research and engineering project exploring explainable behavioral anomaly detection for HTTP applications and APIs. It aims to complement existing WAFs with privacy-aware telemetry and human-reviewed signals. The project is source-available; its license has not been approved, so the public repository does not grant general reuse rights.
+Mendes Shield is an early-stage cybersecurity research and engineering project exploring explainable behavioral anomaly detection for HTTP applications and APIs. It aims to complement existing WAFs with privacy-aware telemetry and human-reviewed signals. The project is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only); see [LICENSE](LICENSE).
 
 > [!IMPORTANT]
 > **Foundation only.** The repository currently provides a minimal FastAPI service with health and readiness endpoints. It does not implement anomaly detection, telemetry ingestion, WAF integration, or DDoS mitigation. Do not use it as a production security control.
@@ -92,7 +92,7 @@ See the [getting started guide](docs/getting-started/README.md) for setup detail
 
 ## Contributing and project governance
 
-Code contributions are paused until the project license and contributor terms are approved. Design discussions, threat-model feedback, and documentation suggestions are welcome through GitHub Issues. Read [CONTRIBUTING.md](CONTRIBUTING.md), the [governance policy](GOVERNANCE.md), and the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
+Acceptance of external code contributions is temporarily paused while the contribution process is reviewed. This pause does not restrict rights granted by the AGPL-3.0-only license. Architecture discussions, threat-model feedback, and documentation suggestions are welcome through GitHub Issues. Read [CONTRIBUTING.md](CONTRIBUTING.md), the [governance policy](GOVERNANCE.md), and the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 
 ## Security
 
@@ -100,7 +100,7 @@ There is no supported production release or security response SLA. Do not publis
 
 ## License
 
-**Pending owner approval.** AGPL-3.0 is under evaluation. No license file has been published, and visibility of this source code does not grant general permission to reuse, modify, or redistribute it.
+This project is licensed under the **GNU Affero General Public License v3.0 only (AGPL-3.0-only)**. The complete license text is in [LICENSE](LICENSE).
 
 ---
 

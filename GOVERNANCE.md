@@ -10,4 +10,4 @@ Changes should be reviewed through pull requests with reproducible verification 
 
 ## Project status
 
-The license and contributor terms are pending owner approval. Code contributions are paused until those decisions are published. The public roadmap describes intended work, not commitments or completed capabilities. This repository does not imply security assurance, release certification, or a service-level agreement.
+The project is licensed exclusively under the GNU Affero General Public License v3.0 (AGPL-3.0-only); see [LICENSE](LICENSE). Acceptance of external code contributions is temporarily paused while the contribution process is reviewed. This pause does not restrict rights granted by the AGPL. The public roadmap describes intended work, not commitments or completed capabilities. This repository does not imply security assurance, release certification, or a service-level agreement.

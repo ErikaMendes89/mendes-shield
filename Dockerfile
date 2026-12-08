@@ -5,7 +5,7 @@ FROM python AS build
 WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_DOWNLOADS=never
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --locked --only-group build --no-build
 RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --locked --no-default-groups --no-install-project --no-build
 COPY src/ ./src/
