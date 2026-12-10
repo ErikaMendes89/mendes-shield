@@ -123,9 +123,11 @@ def main() -> None:
     name, version = project["name"], project["version"]
     package = re.sub(r"[-_.]+", "_", name).lower()
     info = f"{package}-{version}.dist-info"
-    expected = {f"{package}/__init__.py", f"{package}/main.py"} | {
-        f"{info}/{file}" for file in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE")
-    }
+    expected = {
+        f"{package}/__init__.py",
+        f"{package}/main.py",
+        f"{package}/contracts.py",
+    } | {f"{info}/{file}" for file in ("METADATA", "WHEEL", "RECORD", "licenses/LICENSE")}
     if args.mode == "wheel":
         if args.path is None:
             parser.error("wheel requires an artifact path")

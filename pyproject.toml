@@ -24,8 +24,8 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-only-include = ["src/mendes_shield/__init__.py", "src/mendes_shield/main.py"]
-force-include = { "src/mendes_shield/__init__.py" = "mendes_shield/__init__.py", "src/mendes_shield/main.py" = "mendes_shield/main.py" }
+only-include = ["src/mendes_shield/__init__.py", "src/mendes_shield/main.py", "src/mendes_shield/contracts.py"]
+force-include = { "src/mendes_shield/__init__.py" = "mendes_shield/__init__.py", "src/mendes_shield/main.py" = "mendes_shield/main.py", "src/mendes_shield/contracts.py" = "mendes_shield/contracts.py" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

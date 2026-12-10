@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 admitted=Path(sys.argv[1])
 actual={str(path.relative_to(admitted)) for path in admitted.rglob("*") if path.is_file()}
-expected={"Dockerfile","README.md","LICENSE","pyproject.toml","uv.lock","src/mendes_shield/__init__.py","src/mendes_shield/main.py"}
+expected={"Dockerfile","README.md","LICENSE","pyproject.toml","uv.lock","src/mendes_shield/__init__.py","src/mendes_shield/main.py","src/mendes_shield/contracts.py"}
 assert actual == expected, sorted(actual ^ expected)
 PYCONTEXT
 # The normal build output remains the production runtime. Export its wheel separately.

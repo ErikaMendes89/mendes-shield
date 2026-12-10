@@ -23,6 +23,7 @@ def package_files() -> dict[str, bytes]:
     return {
         "mendes_shield/__init__.py": b"",
         "mendes_shield/main.py": b"",
+        "mendes_shield/contracts.py": b"",
         WHEEL: b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         LICENSE: (ROOT / "LICENSE").read_bytes(),
         METADATA: (
