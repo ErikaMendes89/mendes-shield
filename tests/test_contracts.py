@@ -1,4 +1,9 @@
 import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -6,11 +11,16 @@ import pytest
 from mendes_shield.contracts import (
     Accepted,
     AdmissionCommand,
+    AdmissionResult,
     AdmissionTag,
     CatalogEntry,
+    CatalogUnavailableError,
+    ClockUnavailableError,
     Conflict,
     Duplicate,
+    Event,
     EventError,
+    InvalidEvent,
     InvalidReason,
     NewEventEligibility,
     Principal,
@@ -289,7 +299,7 @@ def test_catalog_dependency_failure_precedes_clock_failure() -> None:
 
     class UnavailableCatalog:
         def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
-            raise OSError("synthetic backend detail")
+            raise CatalogUnavailableError("synthetic backend detail")
 
     principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
     result = validate_new_event(event, principal, UnavailableCatalog(), FixedClock())
@@ -355,3 +365,250 @@ def test_admission_command_has_no_pre_dedup_catalog_or_receive_time() -> None:
     assert command.fingerprint == fingerprint(event)
     assert not hasattr(command, "received_at")
     assert not hasattr(command, "catalog_revision")
+
+
+@pytest.mark.parametrize(
+    ("build", "build_with_wrong_tag", "expected", "wrong"),
+    [
+        (
+            lambda received, event_id: Accepted(event_id, received),
+            lambda received, event_id, wrong: Accepted(event_id, received, wrong),
+            AdmissionTag.ACCEPTED,
+            AdmissionTag.DUPLICATE,
+        ),
+        (
+            lambda received, event_id: Duplicate(event_id, received),
+            lambda received, event_id, wrong: Duplicate(event_id, received, wrong),
+            AdmissionTag.DUPLICATE,
+            AdmissionTag.ACCEPTED,
+        ),
+        (
+            lambda received, event_id: Conflict(),
+            lambda received, event_id, wrong: Conflict(wrong),
+            AdmissionTag.CONFLICT,
+            AdmissionTag.ACCEPTED,
+        ),
+        (
+            lambda received, event_id: QuotaExceeded(1),
+            lambda received, event_id, wrong: QuotaExceeded(1, wrong),
+            AdmissionTag.QUOTA_EXCEEDED,
+            AdmissionTag.QUEUE_FULL,
+        ),
+        (
+            lambda received, event_id: QueueFull(),
+            lambda received, event_id, wrong: QueueFull(wrong),
+            AdmissionTag.QUEUE_FULL,
+            AdmissionTag.QUOTA_EXCEEDED,
+        ),
+        (
+            lambda received, event_id: InvalidEvent(InvalidReason.ROUTE),
+            lambda received, event_id, wrong: InvalidEvent(InvalidReason.ROUTE, wrong),
+            AdmissionTag.INVALID_EVENT,
+            AdmissionTag.ACCEPTED,
+        ),
+        (
+            lambda received, event_id: Unavailable(UnavailableReason.DEPENDENCY),
+            lambda received, event_id, wrong: Unavailable(UnavailableReason.DEPENDENCY, wrong),
+            AdmissionTag.UNAVAILABLE,
+            AdmissionTag.ACCEPTED,
+        ),
+    ],
+)
+def test_result_variant_discriminator_cannot_be_overridden(
+    build: Callable[[datetime, str], AdmissionResult],
+    build_with_wrong_tag: Callable[[datetime, str, AdmissionTag], AdmissionResult],
+    expected: AdmissionTag,
+    wrong: AdmissionTag,
+) -> None:
+    received_at = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    result = build(received_at, EVENT["event_id"])
+    assert result.tag is expected
+    with pytest.raises(TypeError):
+        build_with_wrong_tag(received_at, EVENT["event_id"], wrong)
+    with pytest.raises(FrozenInstanceError):
+        result.tag = wrong
+    with pytest.raises(ValueError):
+        replace(result, tag=wrong)
+    assert replace(result).tag is expected
+
+
+def test_admission_command_rejects_fingerprint_not_bound_to_event() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+    with pytest.raises(ValueError, match="fingerprint_mismatch"):
+        AdmissionCommand(principal, event, "not-the-event-fingerprint")
+    changed = parse_event(encoded(EVENT | {"latency_ms": 1}))
+    with pytest.raises(ValueError, match="fingerprint_mismatch"):
+        AdmissionCommand(principal, changed, fingerprint(event))
+
+
+def test_fingerprint_rejects_naive_datetime_and_normalizes_equivalent_instants() -> None:
+    event = parse_event(encoded(EVENT))
+    naive = Event(
+        event.schema_version,
+        event.event_id,
+        datetime(2026, 12, 10, 12),
+        event.route_id,
+        event.method,
+        event.status_code,
+        event.latency_ms,
+    )
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        fingerprint(naive)
+
+    equivalent = Event(
+        event.schema_version,
+        event.event_id,
+        datetime.fromisoformat("2026-12-10T14:00:00+02:00"),
+        event.route_id,
+        event.method,
+        event.status_code,
+        event.latency_ms,
+    )
+    assert fingerprint(equivalent) == fingerprint(event)
+
+
+def test_fingerprint_rejects_structurally_invalid_domain_event() -> None:
+    event = parse_event(encoded(EVENT))
+    invalid = Event(
+        event.schema_version,
+        event.event_id,
+        event.occurred_at,
+        event.route_id,
+        event.method,
+        True,  # bool must not be treated as an integer status code
+        event.latency_ms,
+    )
+    with pytest.raises(ValueError, match="invalid_event"):
+        fingerprint(invalid)
+
+    submillisecond = Event(
+        event.schema_version,
+        event.event_id,
+        event.occurred_at.replace(microsecond=1),
+        event.route_id,
+        event.method,
+        event.status_code,
+        event.latency_ms,
+    )
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        fingerprint(submillisecond)
+
+
+def test_process_timezone_does_not_change_or_localize_fingerprints() -> None:
+    code = """\
+import time
+from datetime import datetime
+from mendes_shield.contracts import Event, fingerprint
+time.tzset()
+naive = Event(
+    "1",
+    "123e4567-e89b-42d3-a456-426614174000",
+    datetime(2026, 12, 10, 12),
+    "123e4567-e89b-42d3-a456-426614174001",
+    "GET",
+    200,
+    0,
+)
+try:
+    fingerprint(naive)
+except ValueError as error:
+    print(str(error), end="|")
+else:
+    raise SystemExit("naive_timestamp_was_accepted")
+aware = Event(
+    "1",
+    "123e4567-e89b-42d3-a456-426614174000",
+    datetime.fromisoformat("2026-12-10T14:00:00.000+02:00"),
+    "123e4567-e89b-42d3-a456-426614174001",
+    "GET",
+    200,
+    0,
+)
+print(fingerprint(aware))
+"""
+    results = []
+    for timezone_name in ("UTC", "Pacific/Kiritimati"):
+        environment = os.environ.copy()
+        environment["TZ"] = timezone_name
+        process = subprocess.run(
+            [sys.executable, "-c", code],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=environment,
+        )
+        results.append(process.stdout.strip())
+    assert results == [
+        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
+        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
+    ]
+
+
+def test_typed_catalog_failure_returns_unavailable_without_details() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            raise CatalogUnavailableError("synthetic private provider detail")
+
+    class Clock:
+        def now(self) -> datetime:
+            raise AssertionError("clock must not be read after catalog failure")
+
+    result = validate_new_event(event, principal, Catalog(), Clock())
+    assert isinstance(result, Unavailable)
+    assert result.reason is UnavailableReason.DEPENDENCY
+    assert "synthetic private provider detail" not in repr(result)
+
+
+def test_typed_clock_failure_returns_unavailable_without_details() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            return 1, (CatalogEntry(event.route_id, frozenset({"GET"})),)
+
+    class Clock:
+        def now(self) -> datetime:
+            raise ClockUnavailableError("synthetic clock detail")
+
+    result = validate_new_event(event, principal, Catalog(), Clock())
+    assert isinstance(result, Unavailable)
+    assert result.reason is UnavailableReason.CLOCK
+    assert "synthetic clock detail" not in repr(result)
+
+
+def test_programming_errors_from_catalog_are_not_hidden() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            raise RuntimeError("synthetic programming defect")
+
+    class Clock:
+        def now(self) -> datetime:
+            raise AssertionError("clock must not be read after catalog failure")
+
+    with pytest.raises(RuntimeError, match="synthetic programming defect"):
+        validate_new_event(event, principal, Catalog(), Clock())
+
+
+def test_programming_errors_from_clock_are_not_hidden() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            return 1, (CatalogEntry(event.route_id, frozenset({"GET"})),)
+
+    class Clock:
+        def now(self) -> datetime:
+            raise RuntimeError("synthetic clock programming defect")
+
+    with pytest.raises(RuntimeError, match="synthetic clock programming defect"):
+        validate_new_event(event, principal, Catalog(), Clock())

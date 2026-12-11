@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
@@ -85,6 +85,14 @@ class UnavailableReason(StrEnum):
     COMMIT_UNKNOWN = "COMMIT_UNKNOWN"
 
 
+class CatalogUnavailableError(Exception):
+    """Marker raised when an adapter cannot read a consistent catalog snapshot."""
+
+
+class ClockUnavailableError(Exception):
+    """Marker raised when an adapter cannot obtain a trustworthy server instant."""
+
+
 @dataclass(frozen=True, slots=True)
 class Principal:
     application_id: str
@@ -113,10 +121,14 @@ class CatalogEntry:
 
 
 class Clock(Protocol):
+    """Return server time or raise ClockUnavailableError for operational failure."""
+
     def now(self) -> datetime: ...
 
 
 class RouteCatalog(Protocol):
+    """Return one versioned snapshot or raise CatalogUnavailableError on read failure."""
+
     def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]: ...
 
 
@@ -127,6 +139,11 @@ class AdmissionCommand:
     principal: Principal
     event: Event
     fingerprint: str
+
+    def __post_init__(self) -> None:
+        expected = fingerprint(self.event)
+        if type(self.fingerprint) is not str or self.fingerprint != expected:
+            raise ValueError("fingerprint_mismatch")
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,25 +158,25 @@ class NewEventEligibility:
 class Accepted:
     event_id: str
     received_at: datetime
-    tag: AdmissionTag = AdmissionTag.ACCEPTED
+    tag: AdmissionTag = field(default=AdmissionTag.ACCEPTED, init=False)
 
 
 @dataclass(frozen=True, slots=True)
 class Duplicate:
     event_id: str
     received_at: datetime
-    tag: AdmissionTag = AdmissionTag.DUPLICATE
+    tag: AdmissionTag = field(default=AdmissionTag.DUPLICATE, init=False)
 
 
 @dataclass(frozen=True, slots=True)
 class Conflict:
-    tag: AdmissionTag = AdmissionTag.CONFLICT
+    tag: AdmissionTag = field(default=AdmissionTag.CONFLICT, init=False)
 
 
 @dataclass(frozen=True, slots=True)
 class QuotaExceeded:
     retry_after_seconds: int
-    tag: AdmissionTag = AdmissionTag.QUOTA_EXCEEDED
+    tag: AdmissionTag = field(default=AdmissionTag.QUOTA_EXCEEDED, init=False)
 
     def __post_init__(self) -> None:
         if type(self.retry_after_seconds) is not int or not 1 <= self.retry_after_seconds <= 86_400:
@@ -168,19 +185,19 @@ class QuotaExceeded:
 
 @dataclass(frozen=True, slots=True)
 class QueueFull:
-    tag: AdmissionTag = AdmissionTag.QUEUE_FULL
+    tag: AdmissionTag = field(default=AdmissionTag.QUEUE_FULL, init=False)
 
 
 @dataclass(frozen=True, slots=True)
 class InvalidEvent:
     reason: InvalidReason
-    tag: AdmissionTag = AdmissionTag.INVALID_EVENT
+    tag: AdmissionTag = field(default=AdmissionTag.INVALID_EVENT, init=False)
 
 
 @dataclass(frozen=True, slots=True)
 class Unavailable:
     reason: UnavailableReason
-    tag: AdmissionTag = AdmissionTag.UNAVAILABLE
+    tag: AdmissionTag = field(default=AdmissionTag.UNAVAILABLE, init=False)
 
 
 type AdmissionResult = (
@@ -304,12 +321,50 @@ def parse_event(raw: bytes) -> Event:
 
 
 def _time_text(value: datetime) -> str:
-    utc = value.astimezone(UTC)
+    if type(value) is not datetime or value.tzinfo is None or value.microsecond % 1000 != 0:
+        raise ValueError("invalid_event_time")
+    try:
+        if value.utcoffset() is None:
+            raise ValueError("invalid_event_time")
+        utc = value.astimezone(UTC)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError("invalid_event_time") from exc
     return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
+
+
+def _validate_fingerprint_event(event: Event) -> None:
+    if (
+        type(event) is not Event
+        or type(event.schema_version) is not str
+        or event.schema_version != "1"
+        or type(event.event_id) is not str
+        or not _UUID4.fullmatch(event.event_id)
+        or type(event.route_id) is not str
+        or not _UUID4.fullmatch(event.route_id)
+        or type(event.method) is not str
+        or event.method not in _METHODS
+        or type(event.status_code) is not int
+        or not 100 <= event.status_code <= 599
+        or type(event.latency_ms) is not int
+        or not 0 <= event.latency_ms <= 300_000
+        or (event.request_bytes is not None and type(event.request_bytes) is not int)
+        or (event.request_bytes is not None and not 0 <= event.request_bytes <= MAX_REQUEST_BYTES)
+        or (event.response_bytes is not None and type(event.response_bytes) is not int)
+        or (
+            event.response_bytes is not None and not 0 <= event.response_bytes <= MAX_RESPONSE_BYTES
+        )
+        or (
+            event.edge_action is not None
+            and (type(event.edge_action) is not str or event.edge_action not in _ACTIONS)
+        )
+    ):
+        raise ValueError("invalid_event")
+    _time_text(event.occurred_at)
 
 
 def fingerprint(event: Event) -> str:
     """SHA-256 over compact, key-sorted UTF-8 JSON with absent optionals omitted."""
+    _validate_fingerprint_event(event)
     values: dict[str, object] = {
         "event_id": event.event_id,
         "occurred_at": _time_text(event.occurred_at),
@@ -333,7 +388,7 @@ def validate_new_event(
     """Validate route and event age for a new event; retries must be deduplicated first."""
     try:
         snapshot = catalog.snapshot(principal.application_id)
-    except (OSError, TimeoutError):
+    except CatalogUnavailableError:
         return Unavailable(UnavailableReason.DEPENDENCY)
     if type(snapshot) is not tuple or len(snapshot) != 2:
         return Unavailable(UnavailableReason.DEPENDENCY)
@@ -370,10 +425,15 @@ def validate_new_event(
         return InvalidEvent(InvalidReason.EVENT_TIME)
     try:
         now = clock.now()
-        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+    except ClockUnavailableError:
+        return Unavailable(UnavailableReason.CLOCK)
+    if type(now) is not datetime or now.tzinfo is None:
+        return Unavailable(UnavailableReason.CLOCK)
+    try:
+        if now.utcoffset() is None:
             return Unavailable(UnavailableReason.CLOCK)
         now = now.astimezone(UTC)
-    except (OSError, TimeoutError):
+    except (OverflowError, TypeError, ValueError):
         return Unavailable(UnavailableReason.CLOCK)
     try:
         event_time = event.occurred_at
