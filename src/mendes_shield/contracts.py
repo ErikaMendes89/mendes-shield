@@ -125,8 +125,8 @@ class Event:
     edge_action: str | None = None
 
     def __post_init__(self) -> None:
-        _validate_fingerprint_event(self)
-        object.__setattr__(self, "occurred_at", _stable_utc(self.occurred_at))
+        occurred_at = _validate_fingerprint_event(self)
+        object.__setattr__(self, "occurred_at", occurred_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,8 +193,8 @@ class Accepted:
     tag: AdmissionTag = field(default=AdmissionTag.ACCEPTED, init=False)
 
     def __post_init__(self) -> None:
-        _validate_success(self.event_id, self.received_at)
-        object.__setattr__(self, "received_at", _stable_utc(self.received_at))
+        received_at = _validate_success(self.event_id, self.received_at)
+        object.__setattr__(self, "received_at", received_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,8 +204,8 @@ class Duplicate:
     tag: AdmissionTag = field(default=AdmissionTag.DUPLICATE, init=False)
 
     def __post_init__(self) -> None:
-        _validate_success(self.event_id, self.received_at)
-        object.__setattr__(self, "received_at", _stable_utc(self.received_at))
+        received_at = _validate_success(self.event_id, self.received_at)
+        object.__setattr__(self, "received_at", received_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,21 +372,26 @@ def _stable_utc(value: datetime) -> datetime:
     if type(value) is not datetime or value.tzinfo is None:
         raise ValueError("invalid_event_time")
     try:
-        if value.utcoffset() is None:
+        offset = value.utcoffset()
+        if type(offset) is not timedelta or not -timedelta(days=1) < offset < timedelta(days=1):
             raise ValueError("invalid_event_time")
-        return value.astimezone(UTC)
+        utc = (value.replace(tzinfo=None) - offset).replace(tzinfo=UTC)
     except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError("invalid_event_time") from exc
+    if utc.tzinfo is not UTC:
+        raise ValueError("invalid_event_time")
+    return utc
 
 
-def _validate_success(event_id: str, received_at: datetime) -> None:
+def _validate_success(event_id: str, received_at: datetime) -> datetime:
     if type(event_id) is not str or not _UUID4.fullmatch(event_id):
         raise ValueError("invalid_event_id")
-    _stable_utc(received_at)
+    return _stable_utc(received_at)
 
 
-def _time_text(value: datetime) -> str:
-    utc = _stable_utc(value)
+def _utc_time_text(utc: datetime) -> str:
+    if type(utc) is not datetime or utc.tzinfo is not UTC:
+        raise ValueError("invalid_event_time")
     if utc.microsecond % 1000 != 0:
         raise ValueError("invalid_event_time")
     return (
@@ -396,7 +401,7 @@ def _time_text(value: datetime) -> str:
     )
 
 
-def _validate_fingerprint_event(event: Event) -> None:
+def _validate_fingerprint_event(event: Event) -> datetime:
     if (
         type(event) is not Event
         or type(event.schema_version) is not str
@@ -423,15 +428,17 @@ def _validate_fingerprint_event(event: Event) -> None:
         )
     ):
         raise ValueError("invalid_event")
-    _time_text(event.occurred_at)
+    occurred_at = _stable_utc(event.occurred_at)
+    _utc_time_text(occurred_at)
+    return occurred_at
 
 
 def fingerprint(event: Event) -> str:
     """SHA-256 over compact, key-sorted UTF-8 JSON with absent optionals omitted."""
-    _validate_fingerprint_event(event)
+    occurred_at = _validate_fingerprint_event(event)
     values: dict[str, object] = {
         "event_id": event.event_id,
-        "occurred_at": _time_text(event.occurred_at),
+        "occurred_at": _utc_time_text(occurred_at),
         "route_id": event.route_id,
         "method": event.method,
         "schema_version": event.schema_version,
@@ -481,11 +488,7 @@ def validate_new_event(
         entry.route_id == event.route_id and event.method in entry.methods for entry in entries
     ):
         return InvalidEvent(InvalidReason.ROUTE)
-    if (
-        not isinstance(event.occurred_at, datetime)
-        or event.occurred_at.tzinfo is None
-        or event.occurred_at.utcoffset() is None
-    ):
+    if type(event.occurred_at) is not datetime or event.occurred_at.tzinfo is not UTC:
         return InvalidEvent(InvalidReason.EVENT_TIME)
     try:
         now = clock.now()
@@ -494,15 +497,10 @@ def validate_new_event(
     if type(now) is not datetime or now.tzinfo is None:
         return Unavailable(UnavailableReason.CLOCK)
     try:
-        if now.utcoffset() is None:
-            return Unavailable(UnavailableReason.CLOCK)
-        now = now.astimezone(UTC)
+        now = _stable_utc(now)
     except (OverflowError, TypeError, ValueError):
         return Unavailable(UnavailableReason.CLOCK)
-    try:
-        event_time = event.occurred_at
-        if not now - timedelta(seconds=300) <= event_time <= now + timedelta(seconds=30):
-            return InvalidEvent(InvalidReason.EVENT_TIME)
-    except (TypeError, ValueError, OverflowError):
-        return Unavailable(UnavailableReason.CLOCK)
+    difference = event.occurred_at - now
+    if not -timedelta(seconds=300) <= difference <= timedelta(seconds=30):
+        return InvalidEvent(InvalidReason.EVENT_TIME)
     return NewEventEligibility(revision, now)

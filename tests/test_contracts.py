@@ -49,6 +49,17 @@ def encoded(value: object) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode()
 
 
+class SequencedTimezone(tzinfo):
+    def __init__(self, *offsets: timedelta | None) -> None:
+        self.offsets = offsets
+        self.calls = 0
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        offset = self.offsets[min(self.calls, len(self.offsets) - 1)]
+        self.calls += 1
+        return offset
+
+
 @pytest.mark.parametrize(
     "field",
     [
@@ -219,6 +230,121 @@ def test_new_event_catalog_and_time_boundaries() -> None:
     future = parse_event(encoded(EVENT | {"occurred_at": "2026-12-10T12:00:30.001Z"}))
     result = validate_new_event(future, principal, Catalog(), FixedClock())
     assert result is not None and result.reason is InvalidReason.EVENT_TIME
+
+
+@pytest.mark.parametrize(
+    ("event_time", "now", "eligible"),
+    [
+        (datetime(2026, 12, 10, 12, tzinfo=UTC), datetime(2026, 12, 10, 12, tzinfo=UTC), True),
+        (datetime(2026, 12, 10, 11, 55, tzinfo=UTC), datetime(2026, 12, 10, 12, tzinfo=UTC), True),
+        (
+            datetime(2026, 12, 10, 12, 0, 30, tzinfo=UTC),
+            datetime(2026, 12, 10, 12, tzinfo=UTC),
+            True,
+        ),
+        (
+            datetime(2026, 12, 10, 11, 54, 59, 999000, tzinfo=UTC),
+            datetime(2026, 12, 10, 12, tzinfo=UTC),
+            False,
+        ),
+        (
+            datetime(2026, 12, 10, 12, 0, 30, 1000, tzinfo=UTC),
+            datetime(2026, 12, 10, 12, tzinfo=UTC),
+            False,
+        ),
+        (datetime.min.replace(tzinfo=UTC), datetime.min.replace(tzinfo=UTC), True),
+        (
+            datetime.min.replace(tzinfo=UTC) + timedelta(seconds=30),
+            datetime.min.replace(tzinfo=UTC),
+            True,
+        ),
+        (
+            datetime.min.replace(tzinfo=UTC) + timedelta(seconds=30, milliseconds=1),
+            datetime.min.replace(tzinfo=UTC),
+            False,
+        ),
+        (
+            datetime.max.replace(tzinfo=UTC, microsecond=999000),
+            datetime.max.replace(tzinfo=UTC, microsecond=999000),
+            True,
+        ),
+        (
+            datetime.max.replace(tzinfo=UTC, microsecond=999000) - timedelta(minutes=5),
+            datetime.max.replace(tzinfo=UTC, microsecond=999000),
+            True,
+        ),
+        (
+            datetime.max.replace(tzinfo=UTC, microsecond=999000)
+            - timedelta(minutes=5, milliseconds=1),
+            datetime.max.replace(tzinfo=UTC, microsecond=999000),
+            False,
+        ),
+        (datetime.min.replace(tzinfo=UTC), datetime.max.replace(tzinfo=UTC), False),
+        (
+            datetime.max.replace(tzinfo=UTC, microsecond=999000),
+            datetime.min.replace(tzinfo=UTC),
+            False,
+        ),
+    ],
+)
+def test_new_event_window_uses_overflow_safe_instant_difference(
+    event_time: datetime, now: datetime, eligible: bool
+) -> None:
+    event = Event("1", EVENT["event_id"], event_time, EVENT["route_id"], "GET", 200, 0)
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            assert application_id == principal.application_id
+            return 1, (CatalogEntry(event.route_id, frozenset({"GET"})),)
+
+    class Clock:
+        def now(self) -> datetime:
+            return now
+
+    result = validate_new_event(event, principal, Catalog(), Clock())
+    if eligible:
+        assert result == NewEventEligibility(1, now)
+    else:
+        assert type(result) is InvalidEvent
+        assert result.reason is InvalidReason.EVENT_TIME
+
+
+def test_invalid_clock_timezone_is_typed_unavailable() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            return 1, (CatalogEntry(event.route_id, frozenset({"GET"})),)
+
+    zone = SequencedTimezone(None, timedelta(hours=2))
+
+    class Clock:
+        def now(self) -> datetime:
+            return datetime(2026, 12, 10, 12, tzinfo=zone)
+
+    result = validate_new_event(event, principal, Catalog(), Clock())
+    assert type(result) is Unavailable
+    assert result.reason is UnavailableReason.CLOCK
+    assert zone.calls == 1
+
+
+def test_timezone_programming_errors_are_not_converted_to_availability_results() -> None:
+    class BrokenTimezone(tzinfo):
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            raise RuntimeError("synthetic timezone programming defect")
+
+    with pytest.raises(RuntimeError, match="synthetic timezone programming defect"):
+        Event(
+            "1",
+            EVENT["event_id"],
+            datetime(2026, 12, 10, 12, tzinfo=BrokenTimezone()),
+            EVENT["route_id"],
+            "GET",
+            200,
+            0,
+        )
 
 
 def test_domain_tags_are_closed_and_distinguish_quota_from_queue() -> None:
@@ -493,7 +619,7 @@ def test_fingerprint_rejects_structurally_invalid_domain_event() -> None:
 def test_process_timezone_does_not_change_or_localize_fingerprints() -> None:
     code = """\
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, tzinfo
 from mendes_shield.contracts import Event, fingerprint
 time.tzset()
 try:
@@ -512,10 +638,31 @@ aware = Event(
     200,
     0,
 )
-print(fingerprint(aware))
+print(fingerprint(aware), end="|")
+
+class ChangingTimezone(tzinfo):
+    def __init__(self):
+        self.calls = 0
+    def utcoffset(self, dt):
+        self.calls += 1
+        return timedelta(hours=2) if self.calls == 1 else None
+
+zone = ChangingTimezone()
+stable = Event(
+    "1",
+    "123e4567-e89b-42d3-a456-426614174000",
+    datetime(2026, 12, 10, 14, tzinfo=zone),
+    "123e4567-e89b-42d3-a456-426614174001",
+    "GET",
+    200,
+    0,
+)
+assert zone.calls == 1
+assert stable.occurred_at == datetime(2026, 12, 10, 12, tzinfo=UTC)
+print(fingerprint(stable))
 """
     results = []
-    for timezone_name in ("UTC", "Pacific/Kiritimati"):
+    for timezone_name in ("UTC", "Pacific/Kiritimati", "America/Sao_Paulo"):
         environment = os.environ.copy()
         environment["TZ"] = timezone_name
         process = subprocess.run(
@@ -528,8 +675,9 @@ print(fingerprint(aware))
         )
         results.append(process.stdout.strip())
     assert results == [
-        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
-        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
+        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
+        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
+        "invalid_event_time|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb|5689f842cb028465643f944a32611263946d0c16a53550223acf2d5d870ec8fb",
     ]
 
 
@@ -656,6 +804,57 @@ def test_event_materializes_mutable_timezone_and_preserves_millisecond_precision
     assert replace(command).event is event
 
 
+def test_event_replace_captures_external_offset_once_for_fingerprint() -> None:
+    event = parse_event(encoded(EVENT))
+    zone = SequencedTimezone(timedelta(hours=2), None)
+    source = datetime(2026, 12, 10, 14, 0, 0, 123000, tzinfo=zone)
+    updated = replace(event, occurred_at=source)
+    command = AdmissionCommand(
+        Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"})),
+        updated,
+        fingerprint(updated),
+    )
+    assert zone.calls == 1
+    assert updated.occurred_at == datetime(2026, 12, 10, 12, 0, 0, 123000, tzinfo=UTC)
+    assert command.fingerprint == fingerprint(
+        parse_event(encoded(EVENT | {"occurred_at": "2026-12-10T12:00:00.123Z"}))
+    )
+
+
+@pytest.mark.parametrize("cls", [Accepted, Duplicate])
+def test_success_result_replace_captures_external_offset_once(cls) -> None:
+    initial = cls(EVENT["event_id"], datetime(2026, 12, 10, 12, tzinfo=UTC))
+    zone = SequencedTimezone(timedelta(hours=2), None)
+    result = replace(initial, received_at=datetime(2026, 12, 10, 14, tzinfo=zone))
+    assert zone.calls == 1
+    assert result.received_at == datetime(2026, 12, 10, 12, tzinfo=UTC)
+
+
+def test_new_event_eligibility_captures_external_offset_once() -> None:
+    zone = SequencedTimezone(timedelta(hours=2), None)
+    result = NewEventEligibility(1, datetime(2026, 12, 10, 14, 0, 0, 123456, tzinfo=zone))
+    assert zone.calls == 1
+    assert result.received_at == datetime(2026, 12, 10, 12, 0, 0, 123456, tzinfo=UTC)
+
+
+def test_clock_conversion_captures_external_offset_once() -> None:
+    event = parse_event(encoded(EVENT))
+    principal = Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"}))
+    zone = SequencedTimezone(timedelta(hours=2), None)
+
+    class Catalog:
+        def snapshot(self, application_id: str) -> tuple[int, tuple[CatalogEntry, ...]]:
+            return 1, (CatalogEntry(event.route_id, frozenset({"GET"})),)
+
+    class Clock:
+        def now(self) -> datetime:
+            return datetime(2026, 12, 10, 14, 0, 0, 123456, tzinfo=zone)
+
+    result = validate_new_event(event, principal, Catalog(), Clock())
+    assert result == NewEventEligibility(1, datetime(2026, 12, 10, 12, 0, 0, 123456, tzinfo=UTC))
+    assert zone.calls == 1
+
+
 @pytest.mark.parametrize(
     "offset",
     [timedelta(microseconds=-1), timedelta(microseconds=1), timedelta(seconds=1, microseconds=1)],
@@ -664,6 +863,23 @@ def test_event_rejects_precision_lost_only_after_utc_normalization(offset: timed
     instant = datetime(2026, 12, 10, 12, tzinfo=timezone(offset))
     with pytest.raises(ValueError, match="invalid_event_time"):
         Event("1", EVENT["event_id"], instant, EVENT["route_id"], "GET", 200, 0)
+
+
+def test_fractional_offset_is_applied_without_losing_event_precision() -> None:
+    instant = datetime(
+        2026,
+        12,
+        10,
+        12,
+        0,
+        0,
+        1,
+        tzinfo=timezone(timedelta(microseconds=1)),
+    )
+    event = Event("1", EVENT["event_id"], instant, EVENT["route_id"], "GET", 200, 0)
+    canonical = parse_event(encoded(EVENT))
+    assert event.occurred_at == canonical.occurred_at
+    assert fingerprint(event) == fingerprint(canonical)
 
 
 @pytest.mark.parametrize(
@@ -729,9 +945,9 @@ def test_error_result_reasons_are_closed_for_construction_and_replace(
 
 @pytest.mark.parametrize("cls", [Accepted, Duplicate])
 def test_success_results_validate_uuid_and_materialize_utc(cls) -> None:
-    received = datetime(2026, 12, 10, 14, tzinfo=timezone(timedelta(hours=2)))
+    received = datetime(2026, 12, 10, 14, 0, 0, 123456, tzinfo=timezone(timedelta(hours=2)))
     result = cls(EVENT["event_id"], received)
-    assert result.received_at == datetime(2026, 12, 10, 12, tzinfo=UTC)
+    assert result.received_at == datetime(2026, 12, 10, 12, 0, 0, 123456, tzinfo=UTC)
     assert result.received_at.tzinfo is UTC
     assert replace(result) == result
     with pytest.raises(ValueError, match="invalid_event_id"):
