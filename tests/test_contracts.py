@@ -657,6 +657,56 @@ def test_event_materializes_mutable_timezone_and_preserves_millisecond_precision
 
 
 @pytest.mark.parametrize(
+    "offset",
+    [timedelta(microseconds=-1), timedelta(microseconds=1), timedelta(seconds=1, microseconds=1)],
+)
+def test_event_rejects_precision_lost_only_after_utc_normalization(offset: timedelta) -> None:
+    instant = datetime(2026, 12, 10, 12, tzinfo=timezone(offset))
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        Event("1", EVENT["event_id"], instant, EVENT["route_id"], "GET", 200, 0)
+
+
+@pytest.mark.parametrize(
+    "instant",
+    [
+        datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))),
+        datetime(9999, 12, 31, 23, 59, 59, 999000, tzinfo=timezone(-timedelta(hours=1))),
+    ],
+)
+def test_event_rejects_utc_normalization_overflow(instant: datetime) -> None:
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        Event("1", EVENT["event_id"], instant, EVENT["route_id"], "GET", 200, 0)
+
+
+def test_canonical_time_preserves_milliseconds_across_calendar_boundaries() -> None:
+    samples = [
+        "0004-02-29T23:59:59.999Z",
+        "2026-12-31T23:59:59.999Z",
+        "2027-01-01T00:00:00.000Z",
+        "9999-12-31T23:59:59.999Z",
+    ]
+    hashes = []
+    for value in samples:
+        event = parse_event(encoded(EVENT | {"occurred_at": value}))
+        canonical = json.dumps(
+            {
+                "event_id": event.event_id,
+                "occurred_at": value,
+                "route_id": event.route_id,
+                "method": event.method,
+                "schema_version": event.schema_version,
+                "status_code": event.status_code,
+                "latency_ms": event.latency_ms,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        hashes.append(hashlib.sha256(canonical).hexdigest())
+        assert fingerprint(event) == hashes[-1]
+    assert len(set(hashes)) == len(hashes)
+
+
+@pytest.mark.parametrize(
     ("factory", "valid", "invalid"),
     [
         (lambda reason: InvalidEvent(reason), InvalidReason.ROUTE, "private-detail"),
