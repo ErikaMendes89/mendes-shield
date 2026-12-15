@@ -1,10 +1,11 @@
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
@@ -240,7 +241,6 @@ def test_domain_tags_are_closed_and_distinguish_quota_from_queue() -> None:
             CatalogEntry(EVENT["route_id"], frozenset({"GET"})),
             CatalogEntry(EVENT["route_id"], frozenset({"POST"})),
         ),
-        (CatalogEntry(EVENT["route_id"], frozenset({"TRACE"})),),
     ],
 )
 def test_malformed_catalog_fails_closed(entries: tuple[CatalogEntry, ...]) -> None:
@@ -269,8 +269,6 @@ def test_malformed_catalog_fails_closed(entries: tuple[CatalogEntry, ...]) -> No
         (1,),
         (1, []),
         (1, (object(),)),
-        (1, (CatalogEntry(EVENT["route_id"], {"GET"}),)),
-        (1, (CatalogEntry([], frozenset({"GET"})),)),
     ],
 )
 def test_malformed_catalog_snapshot_fails_closed(snapshot: object) -> None:
@@ -444,17 +442,16 @@ def test_admission_command_rejects_fingerprint_not_bound_to_event() -> None:
 
 def test_fingerprint_rejects_naive_datetime_and_normalizes_equivalent_instants() -> None:
     event = parse_event(encoded(EVENT))
-    naive = Event(
-        event.schema_version,
-        event.event_id,
-        datetime(2026, 12, 10, 12),
-        event.route_id,
-        event.method,
-        event.status_code,
-        event.latency_ms,
-    )
     with pytest.raises(ValueError, match="invalid_event_time"):
-        fingerprint(naive)
+        Event(
+            event.schema_version,
+            event.event_id,
+            datetime(2026, 12, 10, 12),
+            event.route_id,
+            event.method,
+            event.status_code,
+            event.latency_ms,
+        )
 
     equivalent = Event(
         event.schema_version,
@@ -470,29 +467,27 @@ def test_fingerprint_rejects_naive_datetime_and_normalizes_equivalent_instants()
 
 def test_fingerprint_rejects_structurally_invalid_domain_event() -> None:
     event = parse_event(encoded(EVENT))
-    invalid = Event(
-        event.schema_version,
-        event.event_id,
-        event.occurred_at,
-        event.route_id,
-        event.method,
-        True,  # bool must not be treated as an integer status code
-        event.latency_ms,
-    )
     with pytest.raises(ValueError, match="invalid_event"):
-        fingerprint(invalid)
+        Event(
+            event.schema_version,
+            event.event_id,
+            event.occurred_at,
+            event.route_id,
+            event.method,
+            True,  # bool must not be treated as an integer status code
+            event.latency_ms,
+        )
 
-    submillisecond = Event(
-        event.schema_version,
-        event.event_id,
-        event.occurred_at.replace(microsecond=1),
-        event.route_id,
-        event.method,
-        event.status_code,
-        event.latency_ms,
-    )
     with pytest.raises(ValueError, match="invalid_event_time"):
-        fingerprint(submillisecond)
+        Event(
+            event.schema_version,
+            event.event_id,
+            event.occurred_at.replace(microsecond=1),
+            event.route_id,
+            event.method,
+            event.status_code,
+            event.latency_ms,
+        )
 
 
 def test_process_timezone_does_not_change_or_localize_fingerprints() -> None:
@@ -501,17 +496,9 @@ import time
 from datetime import datetime
 from mendes_shield.contracts import Event, fingerprint
 time.tzset()
-naive = Event(
-    "1",
-    "123e4567-e89b-42d3-a456-426614174000",
-    datetime(2026, 12, 10, 12),
-    "123e4567-e89b-42d3-a456-426614174001",
-    "GET",
-    200,
-    0,
-)
 try:
-    fingerprint(naive)
+    Event("1", "123e4567-e89b-42d3-a456-426614174000", datetime(2026, 12, 10, 12),
+          "123e4567-e89b-42d3-a456-426614174001", "GET", 200, 0)
 except ValueError as error:
     print(str(error), end="|")
 else:
@@ -612,3 +599,113 @@ def test_programming_errors_from_clock_are_not_hidden() -> None:
 
     with pytest.raises(RuntimeError, match="synthetic clock programming defect"):
         validate_new_event(event, principal, Catalog(), Clock())
+
+
+@pytest.mark.parametrize("year", [1, 9, 99, 999, 1000, 9999])
+def test_fingerprint_year_is_four_digits_across_datetime_range(year: int) -> None:
+    event = parse_event(encoded(EVENT | {"occurred_at": f"{year:04d}-01-01T00:00:00.000Z"}))
+    canonical = {
+        "event_id": event.event_id,
+        "occurred_at": f"{year:04d}-01-01T00:00:00.000Z",
+        "route_id": event.route_id,
+        "method": event.method,
+        "schema_version": event.schema_version,
+        "status_code": event.status_code,
+        "latency_ms": event.latency_ms,
+    }
+    expected = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert fingerprint(event) == expected
+
+
+@pytest.mark.parametrize(
+    "instant",
+    [
+        datetime(2026, 12, 10, 12, 0, 0, 1, tzinfo=UTC),
+        datetime(2026, 12, 10, 12, 0, 0, 999, tzinfo=UTC),
+        datetime(2026, 12, 10, 12, 0, 0, 1001, tzinfo=UTC),
+    ],
+)
+def test_event_rejects_submillisecond_utc_precision(instant: datetime) -> None:
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        Event("1", EVENT["event_id"], instant, EVENT["route_id"], "GET", 200, 0)
+
+
+def test_event_materializes_mutable_timezone_and_preserves_millisecond_precision() -> None:
+    class MutableTimezone(tzinfo):
+        offset = timedelta(0)
+
+        def utcoffset(self, dt: datetime | None) -> timedelta:
+            return self.offset
+
+    zone = MutableTimezone()
+    source = datetime(2026, 12, 10, 12, 0, 0, 123000, tzinfo=zone)
+    event = Event("1", EVENT["event_id"], source, EVENT["route_id"], "GET", 200, 0)
+    command = AdmissionCommand(
+        Principal("app-synthetic", "origin-synthetic", frozenset({"ingest:v1"})),
+        event,
+        fingerprint(event),
+    )
+    before = fingerprint(command.event)
+    zone.offset = timedelta(hours=1)
+    assert source.utcoffset() == timedelta(hours=1)
+    assert event.occurred_at.tzinfo is UTC
+    assert command.event.occurred_at == datetime(2026, 12, 10, 12, 0, 0, 123000, tzinfo=UTC)
+    assert fingerprint(command.event) == before == command.fingerprint
+    assert replace(command).event is event
+
+
+@pytest.mark.parametrize(
+    ("factory", "valid", "invalid"),
+    [
+        (lambda reason: InvalidEvent(reason), InvalidReason.ROUTE, "private-detail"),
+        (lambda reason: InvalidEvent(reason), InvalidReason.EVENT_TIME, UnavailableReason.CLOCK),
+        (lambda reason: Unavailable(reason), UnavailableReason.CLOCK, "private-detail"),
+        (lambda reason: Unavailable(reason), UnavailableReason.COMMIT_UNKNOWN, InvalidReason.ROUTE),
+    ],
+)
+def test_error_result_reasons_are_closed_for_construction_and_replace(
+    factory, valid, invalid
+) -> None:
+    result = factory(valid)
+    assert result.reason is valid
+    with pytest.raises(ValueError):
+        factory(invalid)
+    with pytest.raises(ValueError):
+        replace(result, reason=invalid)
+    assert replace(result) == result
+
+
+@pytest.mark.parametrize("cls", [Accepted, Duplicate])
+def test_success_results_validate_uuid_and_materialize_utc(cls) -> None:
+    received = datetime(2026, 12, 10, 14, tzinfo=timezone(timedelta(hours=2)))
+    result = cls(EVENT["event_id"], received)
+    assert result.received_at == datetime(2026, 12, 10, 12, tzinfo=UTC)
+    assert result.received_at.tzinfo is UTC
+    assert replace(result) == result
+    with pytest.raises(ValueError, match="invalid_event_id"):
+        cls("not-a-uuid", received)
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        replace(result, received_at=datetime(2026, 12, 10, 12))
+
+
+def test_public_domain_value_objects_reject_invalid_fields() -> None:
+    with pytest.raises(ValueError, match="invalid_principal"):
+        Principal("", "origin-synthetic", frozenset())
+    with pytest.raises(ValueError, match="invalid_principal"):
+        Principal("app-synthetic", "origin-synthetic", {"ingest:v1"})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="invalid_catalog_entry"):
+        CatalogEntry("bad-route-id", frozenset({"GET"}))
+    with pytest.raises(ValueError, match="invalid_catalog_entry"):
+        CatalogEntry(EVENT["route_id"], frozenset({"TRACE"}))
+    with pytest.raises(ValueError, match="invalid_catalog_entry"):
+        CatalogEntry(EVENT["route_id"], frozenset())
+    with pytest.raises(ValueError, match="invalid_catalog_entry"):
+        CatalogEntry(EVENT["route_id"], {"GET"})  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="invalid_catalog_entry"):
+        CatalogEntry([], frozenset({"GET"}))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="invalid_catalog_revision"):
+        NewEventEligibility(True, datetime(2026, 12, 10, 12, tzinfo=UTC))
+    with pytest.raises(ValueError, match="invalid_event_time"):
+        NewEventEligibility(1, datetime(2026, 12, 10, 12))

@@ -99,6 +99,17 @@ class Principal:
     origin_id: str
     permissions: frozenset[str]
 
+    def __post_init__(self) -> None:
+        if (
+            type(self.application_id) is not str
+            or not self.application_id
+            or type(self.origin_id) is not str
+            or not self.origin_id
+            or type(self.permissions) is not frozenset
+            or any(type(permission) is not str or not permission for permission in self.permissions)
+        ):
+            raise ValueError("invalid_principal")
+
 
 @dataclass(frozen=True, slots=True)
 class Event:
@@ -113,11 +124,25 @@ class Event:
     response_bytes: int | None = None
     edge_action: str | None = None
 
+    def __post_init__(self) -> None:
+        _validate_fingerprint_event(self)
+        object.__setattr__(self, "occurred_at", _stable_utc(self.occurred_at))
+
 
 @dataclass(frozen=True, slots=True)
 class CatalogEntry:
     route_id: str
     methods: frozenset[str]
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.route_id) is not str
+            or not _UUID4.fullmatch(self.route_id)
+            or type(self.methods) is not frozenset
+            or not self.methods
+            or any(type(method) is not str or method not in _METHODS for method in self.methods)
+        ):
+            raise ValueError("invalid_catalog_entry")
 
 
 class Clock(Protocol):
@@ -141,6 +166,8 @@ class AdmissionCommand:
     fingerprint: str
 
     def __post_init__(self) -> None:
+        if type(self.principal) is not Principal or type(self.event) is not Event:
+            raise ValueError("invalid_admission_command")
         expected = fingerprint(self.event)
         if type(self.fingerprint) is not str or self.fingerprint != expected:
             raise ValueError("fingerprint_mismatch")
@@ -153,6 +180,11 @@ class NewEventEligibility:
     catalog_revision: int
     received_at: datetime
 
+    def __post_init__(self) -> None:
+        if type(self.catalog_revision) is not int or self.catalog_revision < 0:
+            raise ValueError("invalid_catalog_revision")
+        object.__setattr__(self, "received_at", _stable_utc(self.received_at))
+
 
 @dataclass(frozen=True, slots=True)
 class Accepted:
@@ -160,12 +192,20 @@ class Accepted:
     received_at: datetime
     tag: AdmissionTag = field(default=AdmissionTag.ACCEPTED, init=False)
 
+    def __post_init__(self) -> None:
+        _validate_success(self.event_id, self.received_at)
+        object.__setattr__(self, "received_at", _stable_utc(self.received_at))
+
 
 @dataclass(frozen=True, slots=True)
 class Duplicate:
     event_id: str
     received_at: datetime
     tag: AdmissionTag = field(default=AdmissionTag.DUPLICATE, init=False)
+
+    def __post_init__(self) -> None:
+        _validate_success(self.event_id, self.received_at)
+        object.__setattr__(self, "received_at", _stable_utc(self.received_at))
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,11 +233,19 @@ class InvalidEvent:
     reason: InvalidReason
     tag: AdmissionTag = field(default=AdmissionTag.INVALID_EVENT, init=False)
 
+    def __post_init__(self) -> None:
+        if type(self.reason) is not InvalidReason:
+            raise ValueError("invalid_event_reason")
+
 
 @dataclass(frozen=True, slots=True)
 class Unavailable:
     reason: UnavailableReason
     tag: AdmissionTag = field(default=AdmissionTag.UNAVAILABLE, init=False)
+
+    def __post_init__(self) -> None:
+        if type(self.reason) is not UnavailableReason:
+            raise ValueError("invalid_unavailable_reason")
 
 
 type AdmissionResult = (
@@ -320,16 +368,32 @@ def parse_event(raw: bytes) -> Event:
     )
 
 
-def _time_text(value: datetime) -> str:
-    if type(value) is not datetime or value.tzinfo is None or value.microsecond % 1000 != 0:
+def _stable_utc(value: datetime) -> datetime:
+    if type(value) is not datetime or value.tzinfo is None:
         raise ValueError("invalid_event_time")
     try:
         if value.utcoffset() is None:
             raise ValueError("invalid_event_time")
-        utc = value.astimezone(UTC)
+        return value.astimezone(UTC)
     except (OverflowError, TypeError, ValueError) as exc:
         raise ValueError("invalid_event_time") from exc
-    return utc.strftime("%Y-%m-%dT%H:%M:%S.") + f"{utc.microsecond // 1000:03d}Z"
+
+
+def _validate_success(event_id: str, received_at: datetime) -> None:
+    if type(event_id) is not str or not _UUID4.fullmatch(event_id):
+        raise ValueError("invalid_event_id")
+    _stable_utc(received_at)
+
+
+def _time_text(value: datetime) -> str:
+    utc = _stable_utc(value)
+    if utc.microsecond % 1000 != 0:
+        raise ValueError("invalid_event_time")
+    return (
+        f"{utc.year:04d}-{utc.month:02d}-{utc.day:02d}T"
+        f"{utc.hour:02d}:{utc.minute:02d}:{utc.second:02d}."
+        f"{utc.microsecond // 1000:03d}Z"
+    )
 
 
 def _validate_fingerprint_event(event: Event) -> None:
